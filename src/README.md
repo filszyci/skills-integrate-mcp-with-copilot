@@ -47,4 +47,6 @@ The application uses a simple data model with meaningful identifiers:
    - Name
    - Grade level
 
-All data is stored in memory, which means data will be reset when the server restarts.
+Activity details and participant lists are persisted in `activities.json`. The server
+loads this file on startup and writes changes after signups and unregistrations.
+Invalid or unreadable storage produces a startup error rather than silently losing data.
