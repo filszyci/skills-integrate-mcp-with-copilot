@@ -8,8 +8,11 @@ for extracurricular activities at Mergington High School.
 from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import RedirectResponse
+import copy
+import json
 import os
 from pathlib import Path
+import tempfile
 
 app = FastAPI(title="Mergington High School API",
               description="API for viewing and signing up for extracurricular activities")
@@ -19,8 +22,8 @@ current_dir = Path(__file__).parent
 app.mount("/static", StaticFiles(directory=os.path.join(Path(__file__).parent,
           "static")), name="static")
 
-# In-memory activity database
-activities = {
+# Default activity data
+DEFAULT_ACTIVITIES = {
     "Chess Club": {
         "description": "Learn strategies and compete in chess tournaments",
         "schedule": "Fridays, 3:30 PM - 5:00 PM",
@@ -77,6 +80,81 @@ activities = {
     }
 }
 
+current_dir = Path(__file__).parent
+ACTIVITY_STORAGE_PATH = Path(
+    os.getenv("ACTIVITIES_STORAGE_PATH", current_dir / "activities.json")
+)
+
+
+def validate_activities(data):
+    """Validate persisted activity data and return a clear error for bad storage."""
+    if not isinstance(data, dict):
+        raise RuntimeError("Activity storage must contain a JSON object")
+
+    for name, activity in data.items():
+        if not isinstance(name, str) or not isinstance(activity, dict):
+            raise RuntimeError("Activity storage contains an invalid activity")
+        required_fields = {"description", "schedule", "max_participants", "participants"}
+        if not required_fields.issubset(activity):
+            raise RuntimeError(f"Activity '{name}' is missing required fields")
+        if not isinstance(activity["description"], str) or not isinstance(activity["schedule"], str):
+            raise RuntimeError(f"Activity '{name}' contains invalid text fields")
+        if not isinstance(activity["max_participants"], int):
+            raise RuntimeError(f"Activity '{name}' has an invalid max_participants value")
+        if not isinstance(activity["participants"], list) or not all(
+            isinstance(email, str) for email in activity["participants"]
+        ):
+            raise RuntimeError(f"Activity '{name}' has an invalid participants list")
+
+
+def load_activities():
+    if not ACTIVITY_STORAGE_PATH.exists():
+        data = copy.deepcopy(DEFAULT_ACTIVITIES)
+        save_activities(data)
+        return data
+
+    try:
+        with ACTIVITY_STORAGE_PATH.open("r", encoding="utf-8") as storage:
+            data = json.load(storage)
+        validate_activities(data)
+        return data
+    except json.JSONDecodeError as error:
+        raise RuntimeError(
+            f"Activity storage at {ACTIVITY_STORAGE_PATH} contains invalid JSON: {error}"
+        ) from error
+    except OSError as error:
+        raise RuntimeError(
+            f"Could not read activity storage at {ACTIVITY_STORAGE_PATH}: {error}"
+        ) from error
+
+
+def save_activities(data):
+    validate_activities(data)
+    ACTIVITY_STORAGE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = None
+
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w",
+            encoding="utf-8",
+            dir=ACTIVITY_STORAGE_PATH.parent,
+            delete=False,
+        ) as storage:
+            json.dump(data, storage, indent=2)
+            storage.write("\n")
+            temp_path = Path(storage.name)
+        os.replace(temp_path, ACTIVITY_STORAGE_PATH)
+    except (OSError, TypeError, ValueError) as error:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+        raise RuntimeError(
+            f"Could not persist activity storage at {ACTIVITY_STORAGE_PATH}: {error}"
+        ) from error
+
+
+# Persistent activity database
+activities = load_activities()
+
 
 @app.get("/")
 def root():
@@ -107,6 +185,7 @@ def signup_for_activity(activity_name: str, email: str):
 
     # Add student
     activity["participants"].append(email)
+    save_activities(activities)
     return {"message": f"Signed up {email} for {activity_name}"}
 
 
@@ -129,4 +208,5 @@ def unregister_from_activity(activity_name: str, email: str):
 
     # Remove student
     activity["participants"].remove(email)
+    save_activities(activities)
     return {"message": f"Unregistered {email} from {activity_name}"}
